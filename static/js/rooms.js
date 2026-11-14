@@ -114,7 +114,6 @@ function buildChannelRow(room, kind) {
       dataset: { voiceCount: room.slug },
       hidden: true,
     }));
-    row.addEventListener('click', () => bus.emit('room:voice-select', { slug: room.slug }));
   }
 
   if (isText) {
@@ -122,6 +121,7 @@ function buildChannelRow(room, kind) {
   } else {
     // Голосовой канал открывает голосовую панель на весь экран и НЕ трогает
     // текстовый чат — раньше клик по «голос-1» переключал ещё и чат.
+    // (Здесь ОДИН обработчик: раньше их было два и room:voice-select летел дважды.)
     row.addEventListener('click', () => {
       state.voiceCurrent = room.slug;
       highlightCurrent();

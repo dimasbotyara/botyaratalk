@@ -463,6 +463,50 @@ Environment variables (all optional):
 | `BOTYARATALK_ASYNC_MODE` | `gevent` | `gevent` or `threading` |
 | `BOTYARATALK_HTTPS` | `auto` | `auto` generates a certificate, `0` plain HTTP, `1` require HTTPS |
 | `BOTYARATALK_DEBUG` | `0` | `1` enables Flask debug |
+| `BOTYARATALK_SERVER_CONFIG` | `instance/server.json` | path to the server settings file |
+
+### Server settings (`instance/server.json`)
+
+Live server settings live in `instance/server.json` and are editable **without a
+restart** — signed-in admins can change them in *Settings → Server* (empty
+`admins` list means every signed-in user may edit, which fits a trusted LAN):
+
+```json
+{
+  "chat":     { "message_max_len": 2000, "history_limit": 100, "rate_limit_count": 5, "rate_limit_window": 2.0 },
+  "voice":    { "max_participants": 8 },
+  "registration": { "enabled": true },
+  "activities":   { "enabled": true },
+  "youtube":  { "enabled": true, "max_height": 720, "ttl_hours": 3, "max_file_mb": 2048, "download_timeout": 900 },
+  "board":    { "enabled": true, "max_ops": 4000, "max_text_len": 300 },
+  "admins":   []
+}
+```
+
+Anything omitted falls back to defaults. Disabling `youtube.enabled` (or
+`activities.enabled`) instantly hides the corresponding activity for everyone.
+
+### Activities
+
+Two activities are available from the voice panel (join a voice channel first):
+
+* **Watch YouTube together** — a participant starts a lobby and pastes a YouTube
+  link; the server downloads the video with `yt-dlp` (720p mp4, h264-first) and
+  everyone in the lobby watches it in sync. The person who added the video
+  controls playback (play / ±5 s / seek bar / stop for everyone). Downloaded
+  videos are served from `/api/media/…` with HTTP Range support and are deleted
+  automatically `ttl_hours` (default **3 hours**) after viewing stops — whether
+  finished or not. `yt-dlp` is an optional external binary
+  (`pip install yt-dlp` or your distro's package); without it the activity
+  reports a clear error instead of breaking.
+* **Whiteboard** — a shared canvas: brush and eraser, text tool, color palette +
+  custom color, stroke width, undo of your own last stroke; the host can clear
+  the board. Strokes are relayed through Socket.IO and replays to late joiners.
+
+Screen shares are **never auto-played**: tiles show a «Watch stream» button
+(like Discord). If you are already watching one stream, an extra «eye+» button
+lets you add another stream without closing the current one, while the main
+button switches exclusively. Each watched tile has an ✕ to stop watching.
 
 ---
 
@@ -479,16 +523,21 @@ REST
 | GET | `/api/rooms` | room list |
 | GET | `/api/rooms/<slug>/messages?limit=100` | history |
 | GET | `/api/i18n?lang=ru` | translations |
-| GET | `/api/config` | ICE servers, themes, limits |
+| GET | `/api/config` | ICE servers, themes, limits, activity flags |
+| GET | `/api/server-config` | full server settings (admins only) |
+| PATCH | `/api/server-config` | patch server settings (admins only) |
+| GET | `/api/media/<name>.mp4` | downloaded activity video (Range-capable) |
 | GET | `/api/health` | `{ok: true}` |
 
 Socket.IO (client → server): `join_room`, `leave_room`, `text_message`, `typing`,
 `voice_join`, `voice_leave`, `voice_media_state`, `screen_started`, `screen_stopped`,
-`offer`, `answer`, `ice_candidate`.
+`offer`, `answer`, `ice_candidate`, `activity_join`, `activity_leave`,
+`youtube_set_url`, `youtube_control`, `youtube_tick`, `board_op`, `board_undo`.
 
 Socket.IO (server → client): `connected`, `room_state`, `voice_user_joined`,
 `voice_user_left`, `voice_roster`, `voice_media_state`, `text_message`,
-`message_notification`, `typing`, `screen_state`, `offer`, `answer`, `ice_candidate`.
+`message_notification`, `typing`, `screen_state`, `offer`, `answer`, `ice_candidate`,
+`activity_state`, `youtube_position`, `board_op`, `board_undo`, `server_config`.
 
 ---
 

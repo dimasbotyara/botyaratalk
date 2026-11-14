@@ -24,6 +24,7 @@ export const CONFIG = {
     logout: META?.dataset.logoutUrl || '/api/auth/logout',
     me: META?.dataset.meUrl || '/api/auth/me',
     rooms: META?.dataset.roomsUrl || '/api/rooms',
+    serverConfig: '/api/server-config',
     app: META?.dataset.appUrl || '/app',
     auth: META?.dataset.authUrl || '/auth',
     onboarding: META?.dataset.onboardingUrl || '/onboarding',

@@ -1,0 +1,354 @@
+/* Активности: лобби, YouTube-плеер и общая доска внутри голосовой панели. */
+
+.voice-activities {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border);
+}
+
+/* Открытая активность занимает всю площадь тела панели вместо сетки плиток */
+.voice-panel[data-activity-open="true"] .voice-grid {
+  display: none;
+}
+
+.voice-activities__header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--fg-muted);
+}
+
+.voice-activities__header .icon {
+  width: 16px;
+  height: 16px;
+  color: var(--accent);
+}
+
+.voice-activities__title {
+  flex: 1 1 auto;
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--fg-subtle);
+}
+
+.voice-activities__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-height: 0;
+}
+
+/* ------------------------------------------------------------------ лобби */
+.activity-lobby__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-inset);
+}
+
+.activity-lobby__icon .icon {
+  width: 20px;
+  height: 20px;
+  color: var(--accent);
+}
+
+.activity-lobby__text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.activity-lobby__name {
+  font-weight: 600;
+  font-size: var(--fs-sm);
+  color: var(--fg);
+}
+
+.activity-lobby__hint {
+  font-size: var(--fs-xs);
+  color: var(--fg-subtle);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.activity-lobby__empty {
+  padding: var(--space-3);
+  font-size: var(--fs-sm);
+  color: var(--fg-subtle);
+  text-align: center;
+}
+
+/* --------------------------------------------------------------- YouTube */
+.activity-youtube {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.activity-youtube__status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  font-size: var(--fs-xs);
+  color: var(--fg-muted);
+}
+
+.activity-youtube__badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 700;
+  font-size: var(--fs-xs);
+}
+
+.activity-youtube__badge .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.activity-youtube__hint {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.activity-youtube__player {
+  position: relative;
+  background: var(--bg-inset);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  aspect-ratio: 16 / 9;
+}
+
+.activity-youtube__video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  background: #000;
+  object-fit: contain;
+}
+
+.activity-youtube__placeholder {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  color: var(--fg-subtle);
+}
+
+.activity-youtube__placeholder-icon {
+  width: 42px;
+  height: 42px;
+  opacity: 0.55;
+}
+
+.activity-youtube__progress {
+  width: 55%;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--fg-muted) 25%, transparent);
+  overflow: hidden;
+}
+
+.activity-youtube__progress-fill {
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  transition: width 0.6s ease;
+}
+
+.activity-youtube__controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.ctrl-btn--sm {
+  width: 34px;
+  height: 34px;
+}
+
+.ctrl-btn--sm .icon {
+  width: 16px;
+  height: 16px;
+}
+
+.activity-youtube__seek {
+  flex: 1 1 120px;
+  min-width: 90px;
+  accent-color: var(--accent);
+}
+
+.activity-youtube__seek[disabled] {
+  opacity: 0.45;
+}
+
+.activity-youtube__time {
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--fg-muted);
+  white-space: nowrap;
+}
+
+.activity-youtube__host {
+  font-size: var(--fs-xs);
+  color: var(--fg-subtle);
+  margin-left: auto;
+}
+
+.activity-youtube__form {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.activity-youtube__form .input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* ------------------------------------------------------------------ доска */
+.activity-board {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.activity-board__toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.activity-board__tools,
+.activity-board__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.activity-board__tool[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  color: var(--accent);
+}
+
+.activity-board__palette {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.activity-board__swatch {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 50%;
+  border: 2px solid var(--border-strong);
+  cursor: pointer;
+  transition: transform var(--t-fast), border-color var(--t-fast);
+}
+
+.activity-board__swatch:hover {
+  transform: scale(1.12);
+}
+
+.activity-board__swatch--active {
+  border-color: var(--fg);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 60%, transparent);
+}
+
+.activity-board__custom {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  cursor: pointer;
+}
+
+.activity-board__size {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--fg-muted);
+}
+
+.activity-board__size .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.activity-board__size input[type="range"] {
+  width: 110px;
+  accent-color: var(--accent);
+}
+
+.activity-board__size span {
+  min-width: 22px;
+  text-align: center;
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.activity-board__canvas-box {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1600 / 1000;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  touch-action: none;
+}
+
+.activity-board__canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  cursor: crosshair;
+}
+
+/* Плавающее поле ввода текста поверх канвы */
+.activity-board__text-input {
+  position: absolute;
+  transform: translateY(-50%);
+  min-width: 140px;
+  max-width: 60%;
+  padding: 2px 6px;
+  border: 1px dashed var(--accent);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
+  font-weight: 600;
+  outline: none;
+}
+
+.activity-board__footer {
+  font-size: var(--fs-xs);
+  color: var(--fg-subtle);
+}

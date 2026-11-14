@@ -37,6 +37,11 @@ def create_app(config_object=None) -> Flask:
     # Каталог аватарок создаём сразу: иначе первая же загрузка упадёт
     Path(app.config["AVATAR_DIR"]).mkdir(parents=True, exist_ok=True)
 
+    # --- Серверные настройки (instance/server.json) ----------------------
+    from . import settings as server_settings
+
+    server_settings.init_settings(app)
+
     # --- БД -------------------------------------------------------------
     db_module.init_db(app)
 
@@ -58,6 +63,19 @@ def create_app(config_object=None) -> Flask:
         socketio.init_app(app, async_mode="threading", cors_allowed_origins="*")
 
     sockets.register(socketio)
+
+    # --- Активности ------------------------------------------------------
+    # Каталог скачанных видео (YouTube Together) — рядом с БД.
+    from .activities import MEDIA_DIR, get_manager, start_janitor
+
+    MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+    if not app.config.get("TESTING"):
+        # В тестах фоновая уборка не нужна: джанитор проверяется юнит-тестами
+        start_janitor(get_manager())
+        # Уже накопившиеся файлы (например, после рестарта) чистим сразу
+        get_manager().cleanup_orphan_media(
+            server_settings.get("youtube.ttl_hours", 3)
+        )
 
     # --- Обработчики ошибок --------------------------------------------
     @app.errorhandler(404)

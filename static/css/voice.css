@@ -434,6 +434,15 @@ button.voice-pill:hover {
   }
 }
 
+/* Десктоп: панель закрывается совсем — в том числе во время звонка.
+   Данные атрибуты выставляет stage.js (state.panelOpen), выбор живёт в
+   localStorage. Вернуться: плашка «в голосовом канале» или клик по каналу. */
+@media (min-width: 901px) {
+  .voice-panel[data-open="false"][data-closed="true"] {
+    display: none;
+  }
+}
+
 @media (max-width: 1180px) {
   :root {
     --voice-panel-w: 280px;
@@ -696,6 +705,82 @@ button.voice-pill:hover {
 .voice-tile:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+
+/* =====================================================================
+   Стримы по клику: плашка «смотреть стрим» на плитке демонстрации
+   ===================================================================== */
+.voice-tile__watch {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(var(--space-4) + 6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  z-index: 2;
+  pointer-events: none;
+}
+
+.screen-watch-btn {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: 34px;
+  padding: 0 var(--space-3);
+  border: none;
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--bg-inset) 82%, transparent);
+  backdrop-filter: blur(6px);
+  color: var(--fg);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  cursor: pointer;
+  transition: background var(--t-fast), color var(--t-fast), transform var(--t-fast);
+}
+
+.screen-watch-btn .icon {
+  width: 16px;
+  height: 16px;
+  color: var(--accent);
+}
+
+.screen-watch-btn:hover {
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+
+.screen-watch-btn:hover .icon {
+  color: var(--accent-fg);
+}
+
+.screen-watch-btn:active {
+  transform: translateY(1px);
+}
+
+/* «Глаз+»: добавить стрим к уже открытым, не закрывая текущий */
+.screen-watch-btn--add {
+  width: 34px;
+  min-width: 34px;
+  padding: 0;
+}
+
+/* «Закрыть стрим»: нейтральнее основной кнопки */
+.screen-watch-btn--stop .icon {
+  color: var(--fg-muted);
+}
+
+.screen-watch-btn--stop:hover {
+  background: color-mix(in srgb, var(--danger) 78%, var(--bg-inset));
+  color: #fff;
+}
+
+.screen-watch-btn--stop:hover .icon {
+  color: #fff;
 }
 
 /* =====================================================================

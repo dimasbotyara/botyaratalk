@@ -188,23 +188,25 @@ def main() -> int:
                 alice.click("#btn-mute")
                 alice.wait_for_timeout(400)
 
-                print("\n[4] демонстрация экрана (видео + звук)")
+                print("\n[4] демонстрация экрана (по клику «смотреть стрим»)")
                 bob.click("#btn-screen")
                 bob.wait_for_timeout(3500)
                 sa = snapshot(alice)
                 check("Bob шарит экран", snapshot(bob)["screenOn"])
                 check("Alice получает видеотрек экрана", sa["peers"][0]["inboundScreen"] == "live")
                 check("флаг sharing доехал", sa["peers"][0]["sharing"])
+                # Новое поведение: стрим НЕ грузится сам — плитка показывает
+                # постер с кнопкой «смотреть стрим»
                 check(
-                    "демонстрация — отдельная плитка (не подменяет камеру)",
+                    "демонстрация — отдельная плитка со постером (видео скрыто)",
                     alice.evaluate(
                         """() => {
-                            const tiles = [...document.querySelectorAll('.voice-tile')];
-                            const screen = tiles.filter((t) => t.dataset.kind === 'screen');
-                            const camera = tiles.filter((t) => t.dataset.local === 'false' && t.dataset.kind === 'camera');
-                            return screen.length === 1 && camera.length === 1
-                                && !screen[0].querySelector('video').hidden
-                                && !camera[0].querySelector('video').hidden;
+                            const screen = [...document.querySelectorAll('.voice-tile')].filter((t) => t.dataset.kind === 'screen');
+                            const camera = document.querySelector('.voice-tile[data-local="false"][data-kind="camera"]');
+                            return screen.length === 1 && camera
+                                && screen[0].querySelector('video').hidden
+                                && !camera.querySelector('video').hidden
+                                && !!screen[0].querySelector('.screen-watch-btn');
                         }"""
                     ),
                 )
@@ -213,6 +215,23 @@ def main() -> int:
                     alice.evaluate(
                         "!!document.querySelector('.voice-tile[data-kind=\"screen\"]"
                         " .voice-tile__badge--sharing')"
+                    ),
+                )
+
+                # Alice открывает стрим по кнопке
+                alice.click('.voice-tile[data-kind="screen"] .screen-watch-btn')
+                alice.wait_for_timeout(1200)
+                check(
+                    "после «смотреть стрим» видео появилось",
+                    alice.evaluate(
+                        "() => { const v = document.querySelector('.voice-tile[data-kind=\"screen\"] video');"
+                        " return v && !v.hidden && !!v.srcObject; }"
+                    ),
+                )
+                check(
+                    "кнопка сменилась на «перестать смотреть»",
+                    alice.evaluate(
+                        "() => !!document.querySelector('.voice-tile[data-kind=\"screen\"] .screen-watch-btn--stop')"
                     ),
                 )
 
@@ -306,7 +325,7 @@ def main() -> int:
                 check("заглушка выключилась", not snapshot(alice)["deafened"])
                 check("микрофон вернулся в прежнее состояние", snapshot(alice)["muted"] == muted_before)
 
-                # --- возврат к текстовому чату ---
+                # --- возврат к текстовому чату: панель закрывается совсем ---
                 alice.click('[data-room="channel-2"]')
                 alice.wait_for_timeout(600)
                 check(
@@ -316,8 +335,37 @@ def main() -> int:
                             && getComputedStyle(document.querySelector('#chat')).display !== 'none'"""
                     ),
                 )
+                check(
+                    "в звонке панель можно закрыть (и она закрылась)",
+                    alice.evaluate(
+                        """() => {
+                            const panel = document.querySelector('#voice-panel');
+                            return panel.dataset.open === 'false' && panel.dataset.closed === 'true'
+                                && getComputedStyle(panel).display === 'none';
+                        }"""
+                    ),
+                )
+                # Плашка «в голосовом канале» reopening: клик по ней возвращает панель
+                alice.click("#voice-pill")
+                alice.wait_for_timeout(500)
+                check(
+                    "плашка возвращает панель (и в звонке она видна)",
+                    alice.evaluate(
+                        """() => {
+                            const panel = document.querySelector('#voice-panel');
+                            return panel.dataset.open === 'true'
+                                && getComputedStyle(panel).display !== 'none';
+                        }"""
+                    ),
+                )
                 alice.click('[data-room="channel-1"]')
                 alice.wait_for_timeout(500)
+                alice.click('[data-voice-room="channel-1"]')
+                alice.wait_for_timeout(500)
+                check(
+                    "после возврата Alice снова в канале",
+                    snapshot(alice)["joined"],
+                )
 
                 print("\n[7] остановка шаринга")
                 bob.click("#btn-screen")

@@ -8,6 +8,7 @@
 
 import { $, bus, el, storage } from './utils.js';
 import { t } from './i18n.js';
+import { isDesktop, notify as desktopNotify } from './desktop.js';
 
 const unread = new Map(); // slug -> count
 let permissionAsked = false;
@@ -80,8 +81,21 @@ export function handleIncomingMessage({ room, username, text, roomName }) {
 }
 
 export function showNotification({ room, username, text, roomName }) {
-  if (!('Notification' in window) || Notification.permission !== 'granted') return;
   if (!document.hidden && room === activeRoom) return;
+
+  // Внутри Tauri — нативные тосты ОС через Rust: `new Notification(...)` в
+  // WebView даёт либо дубликат, либо ничего.
+  if (isDesktop) {
+    const roomLabel = roomName || t(`room.${room}`);
+    desktopNotify({
+      title: `${username} · ${roomLabel}`,
+      body: text,
+      room, // клик по тосту попросит открыть эту комнату
+    });
+    return;
+  }
+
+  if (!('Notification' in window) || Notification.permission !== 'granted') return;
 
   try {
     const roomLabel = roomName || t(`room.${room}`);

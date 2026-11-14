@@ -20,6 +20,11 @@
           <svg class="icon" aria-hidden="true"><use href="#i-palette"></use></svg>
           <span data-i18n="settings.appearance">Appearance</span>
         </button>
+        {# Вкладка появляется только у тех, кому сервер ответил 200 на /api/server-config #}
+        <button type="button" class="modal__nav-item" role="tab" data-tab="server" aria-selected="false" id="nav-server" hidden>
+          <svg class="icon" aria-hidden="true"><use href="#i-shield"></use></svg>
+          <span data-i18n="settings.server_tab">Server</span>
+        </button>
         <button type="button" class="modal__nav-item" role="tab" data-tab="about" aria-selected="false">
           <svg class="icon" aria-hidden="true"><use href="#i-info"></use></svg>
           <span data-i18n="settings.about">About</span>
@@ -247,6 +252,26 @@
             <button type="button" class="btn btn--danger btn--sm" id="settings-logout">
               <svg class="icon" aria-hidden="true"><use href="#i-logout"></use></svg>
               <span data-i18n="settings.logout">Sign out</span>
+            </button>
+          </div>
+        </section>
+
+        {# Вкладка «Сервер»: настройки instance/server.json (для админов) #}
+        <section class="settings-section" role="tabpanel" data-panel="server" hidden>
+          <h3 class="settings-section__title">
+            <svg class="icon" aria-hidden="true"><use href="#i-shield"></use></svg>
+            <span data-i18n="settings.server_tab">Server</span>
+          </h3>
+          <p class="settings-hint" data-i18n="settings.server_hint">Applies immediately, file instance/server.json</p>
+
+          <div class="server-config" id="server-config-form">
+            {# строки рендерит settings.js #}
+          </div>
+
+          <div class="settings-actions">
+            <button type="button" class="btn btn--primary btn--sm" id="save-server-config">
+              <svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>
+              <span data-i18n="settings.server_save">Save</span>
             </button>
           </div>
         </section>

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -11,10 +13,44 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+# Серверные настройки в тестах живут во временном файле, чтобы не трогать
+# настоящий instance/server.json разработчика.
+os.environ.setdefault("BOTYARATALK_SERVER_CONFIG", str(Path(tempfile.mkdtemp(prefix="bt-settings-")) / "server.json"))
+
 from app import create_app, socketio  # noqa: E402
 from app.models import db  # noqa: E402
 from app.sockets import reset_registry  # noqa: E402
 from config import TestConfig  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _reset_server_settings():
+    """Чистые настройки и пустой реестр активностей на каждый тест."""
+    from app import settings as server_settings
+    from app.activities import reset_manager
+
+    # Каждый тест стартует с файлом настроек «из окружения» и пустым кешем:
+    # тесты, правившие server.json, не должны протекать в соседние.
+    default_file = Path(os.environ["BOTYARATALK_SERVER_CONFIG"])
+    server_settings.CONFIG_FILE = default_file
+    server_settings.reset_cache()
+    reset_manager()
+    yield
+    server_settings.CONFIG_FILE = default_file
+    server_settings.reset_cache()
+    reset_manager()
+
+
+@pytest.fixture()
+def server_settings_file(tmp_path):
+    """Путь к временному server.json — тестам, которые правят настройки."""
+    from app import settings as server_settings
+
+    path = tmp_path / "server.json"
+    server_settings.CONFIG_FILE = path
+    server_settings.reset_cache()
+    yield path
+    server_settings.reset_cache()
 
 
 @pytest.fixture()

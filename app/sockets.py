@@ -14,6 +14,7 @@ from flask_socketio import emit
 from flask_socketio import join_room as sio_join
 from flask_socketio import leave_room as sio_leave
 
+from .activities import ActivityError, manager
 from .models import Message, Reaction, Room, db
 from .signaling import RoomFull, VoiceRegistry
 
@@ -73,6 +74,23 @@ def _rate_limited(user_id: int) -> bool:
 def register(socketio) -> None:
     """Регистрирует все обработчики на экземпляре SocketIO."""
 
+    # Активности рассылают события в голосовую комнату через этот мост:
+    # activities.py не знает про Socket.IO (как и signaling.py).
+    def broadcast_activity(event: str, payload: dict) -> None:
+        room = str((payload or {}).get("room", ""))
+        if not room:
+            return
+        if event == "activity_state":
+            socketio.emit(
+                "activity_state",
+                _ok(room=room, activities=manager.snapshot(room)),
+                to=_voice_room(room),
+            )
+        else:
+            socketio.emit(event, _ok(**payload), to=_voice_room(room))
+
+    manager.broadcast = broadcast_activity
+
     @socketio.on("connect")
     def on_connect(auth=None):
         user = _user()
@@ -95,6 +113,13 @@ def register(socketio) -> None:
             )
             socketio.emit("voice_roster", _ok(room=slug, users=registry.participants(slug)), to=_voice_room(slug))
             socketio.emit("screen_state", _ok(user_id=user_id, sharing=False, room=slug), to=_voice_room(slug))
+            # Пользователь ушёл из голоса целиком — выводим его из активностей
+            for touched_room in manager.leave_user_everywhere(user_id):
+                socketio.emit(
+                    "activity_state",
+                    _ok(room=touched_room, activities=manager.snapshot(touched_room)),
+                    to=_voice_room(touched_room),
+                )
 
         # 2) выходим из текстовых комнат (Socket.IO сам чистит sid при
         # disconnect, но явный выход оставляет состояние предсказуемым)
@@ -308,8 +333,18 @@ def register(socketio) -> None:
 
         sio_join(_voice_room(slug))
 
+        # Смена голосового канала выводит из активностей старого канала
+        for touched in manager.leave_user_everywhere(user["id"], keep_room=slug):
+            socketio.emit(
+                "activity_state",
+                _ok(room=touched, activities=manager.snapshot(touched)),
+                to=_voice_room(touched),
+            )
+
         # Новому устройству — снимок комнаты (список тех, кому он сделает offer).
         emit("room_state", _ok(room=slug, users=registry.participants(slug)))
+        # …и текущие активности канала, чтобы сразу видеть лобби
+        emit("activity_state", _ok(room=slug, activities=manager.snapshot(slug)))
 
         if is_new:
             socketio.emit(
@@ -344,6 +379,13 @@ def register(socketio) -> None:
             if whole_user_left:
                 # Последнее устройство человека — для собеседников он ушёл
                 _announce_voice_left(slug, user)
+                # …и из всех активностей канала тоже
+                for touched in manager.leave_user_everywhere(user["id"]):
+                    socketio.emit(
+                        "activity_state",
+                        _ok(room=touched, activities=manager.snapshot(touched)),
+                        to=_voice_room(touched),
+                    )
             else:
                 # Осталось другое устройство: собеседникам нужно убрать только
                 # это соединение, а сам человек остаётся в канале
@@ -441,6 +483,192 @@ def register(socketio) -> None:
             to=_voice_room(slug),
         )
         return _ok()
+
+    # =====================================================================
+    # Активности (YouTube Together / доска)
+    # =====================================================================
+    def _require_voice(slug: str, user: dict) -> str | None:
+        """Активности доступны только тем, кто сидит в голосовом канале."""
+        if not slug or not registry.is_member(slug, user["id"]):
+            return _err("not_in_voice")
+        return None
+
+    def _activity_error(error: ActivityError):
+        return _err(str(error) or "activity_error")
+
+    @socketio.on("activity_join")
+    def on_activity_join(data):
+        user = _user()
+        if not user:
+            return _err("unauthorized")
+        data = data or {}
+        slug = str(data.get("room", ""))
+        type_ = str(data.get("type", ""))
+        if type_ not in ("youtube", "board"):
+            return _err("bad_type")
+        denied = _require_voice(slug, user)
+        if denied:
+            return denied
+
+        try:
+            snapshot = manager.join(slug, type_, user["id"], user["username"])
+        except ActivityError as error:
+            return _activity_error(error)
+
+        socketio.emit(
+            "activity_state",
+            _ok(room=slug, activities=manager.snapshot(slug)),
+            to=_voice_room(slug),
+        )
+        return _ok(room=slug, activity=snapshot)
+
+    @socketio.on("activity_leave")
+    def on_activity_leave(data):
+        user = _user()
+        if not user:
+            return _err("unauthorized")
+        data = data or {}
+        slug = str(data.get("room", ""))
+        type_ = str(data.get("type", ""))
+        if type_ not in ("youtube", "board"):
+            return _err("bad_type")
+
+        manager.leave(slug, type_, user["id"])
+        socketio.emit(
+            "activity_state",
+            _ok(room=slug, activities=manager.snapshot(slug)),
+            to=_voice_room(slug),
+        )
+        return _ok(room=slug)
+
+    @socketio.on("youtube_set_url")
+    def on_youtube_set_url(data):
+        user = _user()
+        if not user:
+            return _err("unauthorized")
+        data = data or {}
+        slug = str(data.get("room", ""))
+        denied = _require_voice(slug, user)
+        if denied:
+            return denied
+
+        from . import settings as server_settings
+
+        try:
+            snapshot = manager.set_url(
+                slug,
+                str(data.get("url", "")),
+                user["id"],
+                user["username"],
+                max_height=int(server_settings.get("youtube.max_height", 720)),
+                max_file_mb=int(server_settings.get("youtube.max_file_mb", 2048)),
+                download_timeout=int(server_settings.get("youtube.download_timeout", 900)),
+            )
+        except ActivityError as error:
+            return _activity_error(error)
+
+        # Статус скачивания всем в комнате (прогресс шлёт сам поток скачивания)
+        socketio.emit(
+            "activity_state",
+            _ok(room=slug, activities=manager.snapshot(slug)),
+            to=_voice_room(slug),
+        )
+        return _ok(room=slug, activity=snapshot)
+
+    @socketio.on("youtube_control")
+    def on_youtube_control(data):
+        user = _user()
+        if not user:
+            return _err("unauthorized")
+        data = data or {}
+        slug = str(data.get("room", ""))
+        denied = _require_voice(slug, user)
+        if denied:
+            return denied
+
+        try:
+            snapshot = manager.control(
+                slug,
+                str(data.get("action", "")),
+                user["id"],
+                data.get("position"),
+            )
+        except ActivityError as error:
+            return _activity_error(error)
+
+        socketio.emit(
+            "activity_state",
+            _ok(room=slug, activities=manager.snapshot(slug)),
+            to=_voice_room(slug),
+        )
+        return _ok(room=slug, activity=snapshot)
+
+    @socketio.on("youtube_tick")
+    def on_youtube_tick(data):
+        """Позиция от хоста раз в ~2 секунды — другим достаточно дотягивать."""
+        user = _user()
+        if not user:
+            return _err("unauthorized")
+        data = data or {}
+        slug = str(data.get("room", ""))
+        try:
+            position = float(data.get("position", 0))
+        except (TypeError, ValueError):
+            return _err("bad_position")
+
+        payload = manager.tick(slug, user["id"], position)
+        if payload:
+            payload["room"] = slug
+            # Хосту своё же положение не нужно — исключаем его
+            socketio.emit("youtube_position", _ok(**payload), to=_voice_room(slug), skip_sid=request.sid)
+        return _ok()
+
+    @socketio.on("board_op")
+    def on_board_op(data):
+        user = _user()
+        if not user:
+            return _err("unauthorized")
+        data = data or {}
+        slug = str(data.get("room", ""))
+        op = data.get("op")
+        if not isinstance(op, dict):
+            return _err("bad_op")
+
+        from . import settings as server_settings
+
+        try:
+            normalized = manager.board_op(
+                slug, op, user["id"], user["username"],
+                max_text_len=int(server_settings.get("board.max_text_len", 300)),
+            )
+        except ActivityError as error:
+            return _activity_error(error)
+
+        activity = manager.activity(slug, "board")
+        socketio.emit(
+            "board_op",
+            _ok(room=slug, activity_id=activity.id if activity else None, op=normalized),
+            to=_voice_room(slug),
+            skip_sid=request.sid,
+        )
+        return _ok(op_id=normalized.get("op_id"))
+
+    @socketio.on("board_undo")
+    def on_board_undo(data):
+        user = _user()
+        if not user:
+            return _err("unauthorized")
+        data = data or {}
+        slug = str(data.get("room", ""))
+
+        try:
+            result = manager.board_undo(slug, user["id"], user["username"])
+        except ActivityError as error:
+            return _activity_error(error)
+
+        result["room"] = slug
+        socketio.emit("board_undo", _ok(**result), to=_voice_room(slug), skip_sid=request.sid)
+        return _ok(op_id=result.get("op_id"))
 
     # =====================================================================
     # Сигнализация WebRTC (offer / answer / ICE)

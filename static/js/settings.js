@@ -15,6 +15,7 @@ import {
 import { applyTranslations, getLang, setLang, t } from './i18n.js';
 import { rnnoiseInfo } from './noise.js';
 import { applyTheme, currentTheme, renderThemeGrid, themeLabel } from './theme.js';
+import { isDesktop, listAudioInputs, setDefaultAudioInput } from './desktop.js';
 
 /** Флаг «в голосе» дублируется локально, чтобы не тянуть voice.js в настройки. */
 const busState = { voice: false };
@@ -45,9 +46,33 @@ const state = {
   monitorSettings: null,
   monitorNode: null,
   monitorCtx: null,
+  serverConfig: null,    // снимок настроек сервера (для админской вкладки)
+  nativeInputs: [],      // микрофоны, полученные от десктоп-клиента (pactl)
 };
 
 const els = {};
+
+/** Описания настроек сервера: подписи, типы, группы. Порядок = порядок в UI. */
+const SERVER_FIELDS = [
+  { group: 'settings.cfg_group_chat' },
+  { path: 'chat.message_max_len', type: 'int', min: 1, max: 10000 },
+  { path: 'chat.history_limit', type: 'int', min: 1, max: 500 },
+  { path: 'chat.rate_limit_count', type: 'int', min: 1, max: 1000 },
+  { path: 'chat.rate_limit_window', type: 'float', min: 0.1, max: 600, step: 0.1 },
+  { group: 'settings.cfg_group_voice' },
+  { path: 'voice.max_participants', type: 'int', min: 2, max: 16 },
+  { path: 'registration.enabled', type: 'bool' },
+  { group: 'settings.cfg_group_activities' },
+  { path: 'activities.enabled', type: 'bool' },
+  { path: 'youtube.enabled', type: 'bool' },
+  { path: 'youtube.max_height', type: 'int', min: 144, max: 2160, step: 80 },
+  { path: 'youtube.ttl_hours', type: 'int', min: 0, max: 168 },
+  { path: 'youtube.max_file_mb', type: 'int', min: 1, max: 65536 },
+  { path: 'board.enabled', type: 'bool' },
+  { path: 'board.max_ops', type: 'int', min: 10, max: 100000 },
+  { group: 'settings.cfg_group_access' },
+  { path: 'admins', type: 'admins' },
+];
 
 // ------------------------------------------------------------------ store
 function loadSettings() {
@@ -109,7 +134,15 @@ async function refreshDevices() {
   state.devices.outputs = list.filter((d) => d.kind === 'audiooutput' && d.deviceId !== 'default');
   state.devices.cameras = list.filter((d) => d.kind === 'videoinput' && d.deviceId !== 'default');
 
-  fillDeviceList(els.mic, state.devices.inputs, state.settings.micId);
+  // Десктоп (WebKitGTK): enumerateDevices часто пустой или без меток —
+  // берём микрофоны из системы (pactl) и переключаем их системным дефолтом.
+  let micItems = state.devices.inputs;
+  if (isDesktop && !micItems.length) {
+    await loadNativeInputs();
+    micItems = nativeAsOptions();
+  }
+
+  fillDeviceList(els.mic, micItems, state.settings.micId);
   fillDeviceList(els.camera, state.devices.cameras, state.settings.cameraId);
   fillDeviceList(els.speaker, state.devices.outputs, state.settings.speakerId);
 
@@ -126,6 +159,20 @@ async function refreshDevices() {
   } else if (!state.devices.outputs.length) {
     els.speaker.disabled = true;
   }
+}
+
+/** Тянет системные микрофоны из Tauri (null — не десктоп/нет pactl). */
+async function loadNativeInputs() {
+  const inputs = await listAudioInputs();
+  state.nativeInputs = Array.isArray(inputs) ? inputs : [];
+}
+
+/** Системные микрофоны в виде вариантов select'а (deviceId: native:<id>). */
+function nativeAsOptions() {
+  return state.nativeInputs.map((input) => ({
+    deviceId: `native:${input.id}`,
+    label: input.label || input.id,
+  }));
 }
 
 function syncControls() {
@@ -236,9 +283,11 @@ async function startMonitor() {
   }
 
   try {
+    // native:<id> — системный источник (Tauri), браузерного deviceId нет
+    const micNative = typeof state.settings.micId === 'string' && state.settings.micId.startsWith('native:');
     const stream = await devices.getUserMedia({
       audio: {
-        deviceId: state.settings.micId ? { exact: state.settings.micId } : undefined,
+        deviceId: state.settings.micId && !micNative ? { exact: state.settings.micId } : undefined,
         noiseSuppression: state.settings.noiseSuppression,
         echoCancellation: state.settings.echoCancellation,
         autoGainControl: state.settings.autoGainControl,
@@ -382,10 +431,140 @@ function selectTab(tab) {
   });
 }
 
+// ------------------------------------------------- серверные настройки
+/** Спрашивает сервер: есть ли право на вкладку «Сервер». */
+async function refreshServerConfig() {
+  if (!els.navServer) return;
+  const result = await fetchJSON(CONFIG.urls.serverConfig);
+  if (!result.ok) {
+    // 403/401 — вкладка не показывается: это не ошибка, а «не админ»
+    state.serverConfig = null;
+    return;
+  }
+  state.serverConfig = result.settings;
+  els.navServer.hidden = false;
+  renderServerForm();
+}
+
+/** Рисует форму настроек из SERVER_FIELDS поверх снимка. */
+function renderServerForm() {
+  if (!els.serverForm || !state.serverConfig) return;
+  els.serverForm.innerHTML = '';
+
+  SERVER_FIELDS.forEach((field) => {
+    if (field.group) {
+      els.serverForm.append(el('h3', { class: 'settings-section__title' }, t(field.group)));
+      return;
+    }
+    const value = fieldValue(state.serverConfig, field.path);
+    const row = el('div', { class: 'settings-row' });
+    row.append(el('span', { class: 'settings-row__label' }, t(`settings.cfg_${field.path.replace(/\./g, '_')}`)));
+
+    const control = el('div', { class: 'settings-row__control' });
+    const configId = `cfg-${field.path.replace(/\./g, '-')}`;
+    field.configId = configId;
+
+    if (field.type === 'bool') {
+      const label = el('label', { class: 'switch' });
+      const checkbox = el('input', { type: 'checkbox', id: configId });
+      checkbox.checked = Boolean(value);
+      label.append(checkbox, el('span', { class: 'switch__track', 'aria-hidden': 'true' }));
+      control.append(label);
+    } else if (field.type === 'admins') {
+      const input = el('input', {
+        class: 'input', type: 'text', id: configId,
+        placeholder: t('settings.cfg_admins_placeholder'),
+      });
+      input.value = Array.isArray(value) ? value.join(', ') : '';
+      control.append(input);
+      row.append(control);
+      els.serverForm.append(row);
+      els.serverForm.append(el('p', { class: 'settings-hint' }, t('settings.cfg_admins_hint')));
+      return;
+    } else {
+      const input = el('input', {
+        class: 'input', type: 'number', id: configId,
+        min: String(field.min ?? ''), max: String(field.max ?? ''), step: String(field.step ?? 1),
+      });
+      input.value = String(value);
+      control.append(input);
+    }
+
+    row.append(control);
+    els.serverForm.append(row);
+  });
+}
+
+function fieldValue(config, path) {
+  let node = config;
+  for (const part of path.split('.')) {
+    if (node === undefined || node === null) return undefined;
+    node = node[part];
+  }
+  return node;
+}
+
+/** Собирает патч из формы; NaN/границы проверяет и сервер, но и тут подстрахуемся. */
+function collectServerPatch() {
+  const patch = {};
+  SERVER_FIELDS.forEach((field) => {
+    if (!field.configId) return;
+    const input = document.getElementById(field.configId);
+    if (!input) return;
+
+    if (field.type === 'bool') {
+      setValueAt(patch, field.path, input.checked);
+      return;
+    }
+    if (field.type === 'admins') {
+      const list = input.value.split(',').map((item) => item.trim()).filter(Boolean);
+      setValueAt(patch, field.path, list);
+      return;
+    }
+    const raw = Number(input.value);
+    if (Number.isNaN(raw)) return;
+    if (field.type === 'int') setValueAt(patch, field.path, Math.round(raw));
+    else setValueAt(patch, field.path, raw);
+  });
+  return patch;
+}
+
+function setValueAt(target, path, value) {
+  const parts = path.split('.');
+  let node = target;
+  parts.slice(0, -1).forEach((part) => {
+    node[part] = node[part] || {};
+    node = node[part];
+  });
+  node[parts[parts.length - 1]] = value;
+}
+
+async function saveServerConfig() {
+  const patch = collectServerPatch();
+  const button = els.serverSave;
+  if (button) button.disabled = true;
+  const result = await fetchJSON(CONFIG.urls.serverConfig, { method: 'PATCH', body: patch });
+  if (button) button.disabled = false;
+  if (!result.ok) {
+    toast(`${t('settings.server_save_failed')}${result.detail ? `: ${result.detail}` : ''}`, { variant: 'danger' });
+    return;
+  }
+  state.serverConfig = result.settings;
+  renderServerForm();
+  toast(t('settings.server_save_done'));
+  bus.emit('server:config-changed', { settings: result.settings });
+}
+
 // ------------------------------------------------------------------- init
 function bindControls() {
-  els.mic.addEventListener('change', () => {
+  els.mic.addEventListener('change', async () => {
     saveSetting('micId', els.mic.value);
+    // Нативный микрофон (Tauri): смена системного источника по умолчанию.
+    // WebKitGTK захватывает «устройство по умолчанию», так что этого хватает.
+    if (els.mic.value.startsWith('native:')) {
+      const ok = await setDefaultAudioInput(els.mic.value.slice('native:'.length));
+      if (!ok) toast(t('settings.mic_switch_failed'), { variant: 'danger' });
+    }
     bus.emit('settings:changed', { restartMic: true });
     if (state.localStream) {
       stopMonitor();
@@ -448,6 +627,8 @@ function bindControls() {
   });
 
   els.reset.addEventListener('click', resetSettings);
+
+  els.serverSave?.addEventListener('click', saveServerConfig);
 
   els.nav.addEventListener('click', (event) => {
     const btn = event.target.closest('[data-tab]');
@@ -538,6 +719,9 @@ export async function initSettings({ open = false } = {}) {
   els.avatar = $('#settings-avatar');
   els.server = $('#settings-server');
   els.connection = $('#settings-connection');
+  els.navServer = $('#nav-server');
+  els.serverForm = $('#server-config-form');
+  els.serverSave = $('#save-server-config');
 
   loadSettings();
   bindControls();
@@ -548,6 +732,7 @@ export async function initSettings({ open = false } = {}) {
   });
   syncControls();
   refreshDevices();
+  refreshServerConfig();
 
   bus.on('i18n:changed', () => {
     if (els.chkRnnoise) syncControls();
@@ -571,7 +756,7 @@ export async function initSettings({ open = false } = {}) {
   // Deep-link: /settings открывает модалку сразу после загрузки
   if (open) {
     const requested = new URLSearchParams(window.location.search).get('tab');
-    openSettings(['audio', 'appearance', 'about'].includes(requested) ? requested : 'audio');
+    openSettings(['audio', 'appearance', 'about', 'server'].includes(requested) ? requested : 'audio');
   }
 }
 

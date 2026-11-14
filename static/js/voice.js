@@ -56,6 +56,9 @@ const state = {
   // не слышно. Включается одной кнопкой, как в Discord.
   deafened: false,
   mutedBeforeDeafen: false,
+  // Чьи демонстрации мы смотрим (sid устройств). По умолчанию — никаких:
+  // чужой стрим грузится только по кнопке «смотреть стрим».
+  watching: new Set(),
 };
 
 const els = {};
@@ -80,8 +83,11 @@ function readSettings() {
 
 function audioConstraints() {
   const settings = state.settings;
+  // Десктопный вариант native:<id> — это системный источник, переключённый
+  // pactl'ом; браузерный deviceId для него не существует, берём дефолтный захват
+  const native = typeof settings.micId === 'string' && settings.micId.startsWith('native:');
   return {
-    deviceId: settings.micId ? { exact: settings.micId } : undefined,
+    deviceId: settings.micId && !native ? { exact: settings.micId } : undefined,
     // Нативные флаги — главный инструмент шумоподавления (см. DECISIONS.md)
     noiseSuppression: settings.noiseSuppression !== false,
     echoCancellation: settings.echoCancellation !== false,
@@ -187,6 +193,23 @@ function outboundAudioTrack() {
   return state.sendStream?.getAudioTracks()[0] || null;
 }
 
+/**
+ * Применяет текущий mute/deafen к физическим трекам микрофона.
+ *
+ * Раньше глушение трогало только исходящий трек, а после перезапуска
+ * микрофона (смена устройства/шумодава) новый трек выходил в звонок
+ * уже включённым — собеседники слышали «заглушенного» человека.
+ */
+function applyMicGate() {
+  const enabled = !state.muted;
+  const track = outboundAudioTrack();
+  if (track) track.enabled = enabled;
+  // Сырой трек тоже глушим: он питает VU-метр и «случайно» не просочится
+  state.localStream?.getAudioTracks().forEach((raw) => {
+    raw.enabled = enabled;
+  });
+}
+
 // ======================================================================
 //  Плитки участников
 // ======================================================================
@@ -249,6 +272,13 @@ function createTile({ userId, username, isLocal = false, kind = 'camera', avatar
 
   tile.append(video, fallback, badges, nameRow);
 
+  // Чужая демонстрация: плашка «смотреть стрим» / «закрыть» поверх постера
+  let controls = null;
+  if (kind === 'screen' && !isLocal) {
+    controls = el('div', { class: 'voice-tile__watch' });
+    tile.append(controls);
+  }
+
   // Разворот плитки на большую площадь (только в закреплённом/полноэкранном режиме)
   tile.addEventListener('click', () => {
     if (!video.hidden) video.play().catch(() => {});
@@ -261,7 +291,7 @@ function createTile({ userId, username, isLocal = false, kind = 'camera', avatar
     }
   });
 
-  return { tile, video, fallback, nameRow, badges, devices, kind, tileId };
+  return { tile, video, fallback, nameRow, badges, devices, kind, tileId, controls };
 }
 
 /** Бейдж на плитке демонстрации: только отметка «со звуком / без звука». */
@@ -383,20 +413,20 @@ function refreshRemoteVideo(entry) {
 /**
  * Отдельная плитка демонстрации экрана собеседника.
  *
- * Плитка создаётся здесь же: события приходят в разном порядке — флаг
- * `screen_state` может обогнать сам видеотрек, поэтому «создать при первом
- * живом треке» надёжнее, чем создавать заранее по одному флагу.
+ * Стрим не грузится автоматически: пока пользователь не нажал «смотреть
+ * стрим», плитка показывает постер с кнопкой. Плитка существует, пока
+ * участник демонстрирует экран (флаг `screen_state` приходит раньше трека).
  */
 function refreshRemoteScreen(entry) {
   if (!entry) return;
 
-  const usable = entry.sharing && isUsableTrack(entry.screenVideoTrack);
-  if (!usable) {
+  if (!entry.sharing) {
     if (entry.screenTile) {
       entry.screenTile.tile.remove();
       entry.screenTile = null;
       updateGridCount();
     }
+    state.watching.delete(entry.sid);
     return;
   }
 
@@ -404,10 +434,90 @@ function refreshRemoteScreen(entry) {
     entry.screenTile = createTile({ userId: entry.userId, username: entry.username, kind: 'screen' });
     mountNode(entry.screenTile);
   }
+  const usable = isUsableTrack(entry.screenVideoTrack);
+  const watching = state.watching.has(entry.sid);
+  const stream = usable && watching ? new MediaStream([entry.screenVideoTrack]) : null;
   const current = entry.screenTile.video.srcObject?.getVideoTracks?.()[0];
-  if (current !== entry.screenVideoTrack) {
-    paintTile(entry.screenTile, new MediaStream([entry.screenVideoTrack]));
+  if (stream && current !== entry.screenVideoTrack) {
+    paintTile(entry.screenTile, stream);
+  } else if (!stream) {
+    paintTile(entry.screenTile, null);
   }
+  paintScreenControls(entry, entry.screenTile);
+  updateTileBadges(entry);
+}
+
+/**
+ * Кнопки на плитке чужой демонстрации:
+ * - «смотреть стрим» — закрыть остальные и смотреть только этот;
+ * - «глаз+» (когда что-то уже открыто) — добавить этот стрим к открытым;
+ * - «закрыть» — перестать смотреть (у того, кто смотрит).
+ */
+function paintScreenControls(entry, node) {
+  const host = node.controls;
+  if (!host) return;
+  host.innerHTML = '';
+
+  const watching = state.watching.has(entry.sid);
+  if (!watching) {
+    const watch = el('button', {
+      type: 'button',
+      class: 'screen-watch-btn',
+      title: t('voice.watch_stream'),
+    });
+    watch.append(icon('eye'), el('span', {}, t('voice.watch_stream')));
+    watch.addEventListener('click', (event) => {
+      event.stopPropagation();
+      watchScreen(entry.sid);
+    });
+    host.append(watch);
+
+    if (state.watching.size > 0) {
+      const add = el('button', {
+        type: 'button',
+        class: 'screen-watch-btn screen-watch-btn--add',
+        title: t('voice.watch_add'),
+        'aria-label': t('voice.watch_add'),
+      });
+      add.append(icon('eye-plus'));
+      add.addEventListener('click', (event) => {
+        event.stopPropagation();
+        watchScreen(entry.sid, { exclusive: false });
+      });
+      host.append(add);
+    }
+  } else {
+    const stop = el('button', {
+      type: 'button',
+      class: 'screen-watch-btn screen-watch-btn--stop',
+      title: t('voice.stop_watch'),
+    });
+    stop.append(icon('eye-off'), el('span', {}, t('voice.stop_watch')));
+    stop.addEventListener('click', (event) => {
+      event.stopPropagation();
+      unwatchScreen(entry.sid);
+    });
+    host.append(stop);
+  }
+}
+
+/**
+ * Открыть демонстрацию. По умолчанию «эксклюзивно» (как основной клик по
+ * «смотреть стрим»): другие открытые стримы закрываются. `{exclusive: false}`
+ * добавляет стрим к уже открытым — это кнопка «глаз+».
+ */
+export function watchScreen(sid, { exclusive = true } = {}) {
+  if (exclusive) [...state.watching].forEach((other) => unwatchScreen(other));
+  state.watching.add(sid);
+  const entry = state.peers.get(sid);
+  if (entry) refreshRemoteScreen(entry);
+}
+
+/** Перестать смотреть демонстрацию (крестик на плитке). */
+export function unwatchScreen(sid) {
+  if (!state.watching.delete(sid)) return;
+  const entry = state.peers.get(sid);
+  if (entry) refreshRemoteScreen(entry);
 }
 
 function refreshLocalVideo() {
@@ -535,13 +645,14 @@ async function createPeer(userId, username, { initiator, avatar = null, sid = nu
       refreshRemoteVideo(entry);
     } else if (index === 2) {
       entry.screenVideoTrack = track;
+      // mute/unmute трека — сигнал «плейлоуд пошёл/остановился»: перерисовываем
+      // плитку (видно видео или постер «смотреть стрим»). Флаг screenAudioOn
+      // здесь не трогаем — он про наличие звуковой дорожки, не видео.
       track.onunmute = () => {
-        entry.screenAudioOn = true;
         refreshRemoteScreen(entry);
         updateTileBadges(entry);
       };
       track.onmute = () => {
-        entry.screenAudioOn = false;
         refreshRemoteScreen(entry);
         updateTileBadges(entry);
       };
@@ -727,6 +838,7 @@ function removePeer(key) {
   entry.tileNode = null;
   entry.screenTile?.tile.remove();
   entry.screenTile = null;
+  state.watching.delete(key);
   detachRemoteAnalyser(entry);
   state.peers.delete(key);
   state.levels.delete(key);
@@ -1013,10 +1125,8 @@ export async function applySettings({ restartMic = false, restartCamera = false 
       await acquireMicrophone();
       stopStream(previous);
       await pushLocalAudioToPeers();
-      if (!state.muted) {
-        const track = outboundAudioTrack();
-        if (track) track.enabled = true;
-      }
+      // Новый трек живёт с enabled=true — возвращаем актуальный mute/deafen
+      applyMicGate();
     } catch (error) {
       console.warn('mic restart failed', error);
     }
@@ -1034,7 +1144,7 @@ export async function applySettings({ restartMic = false, restartCamera = false 
   }
 }
 
-export async function joinVoice(slug = state.room) {
+export async function joinVoice(slug = state.room, { preserveState = null } = {}) {
   if (!slug) return false;
   if (state.joined) return true;
   if (state.connecting) return false;
@@ -1094,7 +1204,16 @@ export async function joinVoice(slug = state.room) {
 
   state.joined = true;
   state.connecting = false;
-  state.muted = false;
+  // Переключение канала не должно сбрасывать mute/deafen/камеру: состояние
+  // восстанавливается из preserveState (его готовит switchVoiceRoom)
+  if (preserveState) {
+    state.muted = preserveState.muted;
+    state.deafened = preserveState.deafened;
+    state.mutedBeforeDeafen = preserveState.mutedBeforeDeafen;
+    state.cameraOn = preserveState.cameraOn;
+  } else {
+    state.muted = false;
+  }
   state.selfSid = response.sid || null;
 
   els.joinBlock.hidden = true;
@@ -1142,7 +1261,7 @@ export async function joinVoice(slug = state.room) {
   people.set(CONFIG.userId, CONFIG.username);
   existing.forEach((device) => people.set(Number(device.user_id), device.username));
   setVoiceCount(slug, people.size, [...people.values()]);
-  emit('voice_media_state', { room: slug, muted: false, camera: false });
+  emit('voice_media_state', { room: slug, muted: state.muted, camera: state.cameraOn });
   updateControls();
   updateVoiceStatus();
   if (!state.rafId) state.rafId = requestAnimationFrame(levelLoop);
@@ -1176,6 +1295,7 @@ export async function leaveVoice() {
   state.localTileEntry = null;
   state.localScreenTile?.tile.remove();
   state.localScreenTile = null;
+  state.watching.clear();
   state.deafened = false;
   state.muted = false;
 
@@ -1199,20 +1319,23 @@ export async function leaveVoice() {
   bus.emit('voice:left', { room: slug });
 }
 
-export function toggleMute() {
-  if (!state.joined) return;
-  state.muted = !state.muted;
+/**
+ * Общая реализация смены mute: для кнопки (toggleMute) и для десктопного
+ * push-to-talk (setMuted), которому нужно ВЫСТАВИТЬ состояние, а не переключить.
+ */
+function applyMuteState(next) {
+  state.muted = Boolean(next);
 
-  const track = outboundAudioTrack();
-  if (track) track.enabled = !state.muted;
-  // Сырой трек тоже глушим, чтобы не «просачивался» через анализатор
-  state.localStream?.getAudioTracks().forEach((raw) => {
-    raw.enabled = !state.muted;
-  });
+  // Включая микрофон при активном глушении, выключаем и глушение — иначе
+  // получается «говорю в пустоту»: собеседников не слышно, а они нас — да.
+  if (!state.muted && state.deafened) {
+    state.deafened = false;
+    state.mutedBeforeDeafen = false;
+    applyPeerVolume();
+    bus.emit('voice:deafen-changed', { active: false });
+  }
 
-  // Во время прослушивания себя микрофон должен оставаться живым локально:
-  // окружающие при этом нас не слышат (трек в звонок выключен выше).
-  // Монитор в звонке больше не используется: его заменила заглушка
+  applyMicGate();
 
   updateControls();
   updateSpeaking(state.localTileEntry, state.levels.get('local') || 0, state.muted);
@@ -1223,6 +1346,22 @@ export function toggleMute() {
   emit('voice_media_state', { room: state.room, muted: state.muted, camera: state.cameraOn });
   bus.emit('voice:mute-changed', { muted: state.muted });
   return state.muted;
+}
+
+export function toggleMute() {
+  if (!state.joined) return;
+  return applyMuteState(!state.muted);
+}
+
+/**
+ * Принудительно включить/выключить микрофон.
+ * Нужно десктопному мосту: push-to-talk выставляет состояние, а не
+ * переключает его (иначе при быстром двойном нажатии тумблер «уезжает»).
+ */
+export function setMuted(muted) {
+  if (!state.joined) return state.muted;
+  if (state.muted === Boolean(muted)) return state.muted;
+  return applyMuteState(muted);
 }
 
 export async function toggleCamera() {
@@ -1313,15 +1452,21 @@ export function toggleDeafen() {
     state.muted = state.mutedBeforeDeafen;
   }
 
-  const track = outboundAudioTrack();
-  if (track) track.enabled = !state.deafened && !state.muted;
-
+  // Глушим оба трека (исходящий и сырой) — раньше сырой оставался живым,
+  // а после перезапуска микрофона в звонок уходил уже новый, включённый
+  applyMicGate();
   applyPeerVolume();
   updateControls();
-  updateTileBadges(state.localTileEntry || {});
+  updateSpeaking(state.localTileEntry, state.levels.get('local') || 0, state.muted);
+  if (state.localTileEntry) {
+    state.localTileEntry.muted = state.muted;
+    updateTileBadges(state.localTileEntry);
+  }
 
   // Собеседникам важно знать про микрофон; заглушка для них выглядит как mute
   emit('voice_media_state', { room: state.room, muted: state.muted, camera: state.cameraOn });
+  // Трей/десктоп-клиент судит о микрофоне по mute-changed
+  bus.emit('voice:mute-changed', { muted: state.muted });
   bus.emit('voice:deafen-changed', { active: state.deafened });
   return state.deafened;
 }
@@ -1334,12 +1479,29 @@ export function toggleScreen() {
   return state.screen?.toggle();
 }
 
-/** Смена комнаты во время звонка: выходим из текущей и входим в новую. */
+/** Смена комнаты во время звонка: выходим из текущей и входим в новую.
+ * Mute/deafen/камера переживают переключение — раньше всё сбрасывалось. */
 export async function switchVoiceRoom(slug) {
   if (!state.joined) return joinVoice(slug);
   if (slug === state.room) return true;
+  const keep = {
+    muted: state.muted,
+    deafened: state.deafened,
+    mutedBeforeDeafen: state.mutedBeforeDeafen,
+    cameraOn: state.cameraOn,
+  };
   await leaveVoice();
-  return joinVoice(slug);
+  const ok = await joinVoice(slug, { preserveState: keep });
+  if (ok && keep.cameraOn) {
+    try {
+      await acquireCamera();
+      await pushCameraToPeers();
+      refreshLocalVideo();
+    } catch (error) {
+      console.warn('camera restore failed', error);
+    }
+  }
+  return ok;
 }
 
 // ======================================================================
@@ -1581,7 +1743,9 @@ function updateControls() {
     deafenBtn.setAttribute('title', t(key));
     deafenBtn.classList.toggle('ctrl-btn--danger', state.deafened);
     const use = deafenBtn.querySelector('use');
-    if (use) use.setAttribute('href', state.deafened ? '#i-volume-off' : '#i-ear-off');
+    // Живой звук — наушники; глушение — перечёркнутые наушники (красным).
+    // Раньше иконки были перепутаны: «ухо с крестом» горело, когда всё слышно.
+    if (use) use.setAttribute('href', state.deafened ? '#i-headphones-off' : '#i-headphones');
   }
 
   const camBtn = els.camera;
@@ -1814,8 +1978,7 @@ export function initVoice() {
   bus.on('room:voice-select', ({ slug }) => {
     setVoiceCurrent(slug);
     state.room = state.room || slug;
-    els.panel.dataset.open = 'true';
-    bus.emit('voice:open-request');
+    bus.emit('voice:open-request'); // открывает панель (и запоминает это)
     if (state.joined && state.room !== slug) switchVoiceRoom(slug);
     else if (!state.joined) joinVoice(slug);
   });
@@ -1864,6 +2027,7 @@ function exposeDebugApi() {
         cameraOn: state.cameraOn,
         screenOn: state.screenOn,
         deafened: state.deafened,
+        watching: [...state.watching],
         layout: getMode(),
         spotlight: getSpotlight(),
         tiles: [...els.grid.querySelectorAll('.voice-tile')].map((tile) => ({

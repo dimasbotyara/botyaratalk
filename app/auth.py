@@ -79,6 +79,14 @@ def _payload() -> dict:
 @auth_bp.post("/register")
 def register():
     lang = resolve_lang()
+
+    # Регистрацию можно закрыть в серверных настройках (instance/server.json):
+    # тогда новые аккаунты не создаются, а существующие спокойно входят.
+    from . import settings as server_settings
+
+    if not server_settings.get("registration.enabled", True):
+        return jsonify(ok=False, error=_msg("auth.err_registration_closed", lang)), 403
+
     data = _payload()
     username = str(data.get("username", "")).strip()
     password = str(data.get("password", ""))

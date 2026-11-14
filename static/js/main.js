@@ -10,12 +10,15 @@ import { applyTheme, currentTheme } from './theme.js';
 import { connect, emit, isConnected } from './socket.js';
 import { getCurrentRoom, initRooms, selectRoom } from './rooms.js';
 import { initTextChat, openRoom, scrollToBottom } from './textchat.js';
-import { initVoice, isInVoice, joinVoice, leaveVoice, setScreenController } from './voice.js';
+import { initVoice, isInVoice, joinVoice, leaveVoice, setMuted, setScreenController, toggleMute } from './voice.js';
 import { initStage } from './stage.js';
 import { initScreen } from './screen.js';
+import { initActivities } from './activities.js';
 import { initSettings, openSettings } from './settings.js';
 import { initAvatarEditor } from './avatar.js';
 import { loadCurrentUser, refreshUserUi, setCurrentUser } from './user.js';
+import { initDesktop } from './desktop.js';
+import { attachVoiceBridge, exposeDebug } from './voice-bridge.js';
 import * as notifications from './notifications.js';
 
 const state = { ready: false };
@@ -43,7 +46,8 @@ async function logout() {
   if (isInVoice()) await leaveVoice();
   await fetchJSON(CONFIG.urls.logout, { method: 'POST', body: {} });
   notifications.resetUnread();
-  setCookie(CONFIG.urls.onboarding ? 'botyaratalk_onboarded' : 'botyaratalk_onboarded', '1');
+  // Онбординг считается пройденным: повторный вход ведёт сразу на /auth
+  setCookie('botyaratalk_onboarded', '1');
   window.location.assign(CONFIG.urls.auth);
 }
 
@@ -91,9 +95,10 @@ function bindGlobalUI() {
   // Быстрый доступ к настройкам с клавиатуры
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') {
-      // В полноэкранном режиме Esc сначала сворачивает голосовую зону
+      // В полноэкранном режиме Esc сначала сворачивает голосовую зону;
+      // из обычного режима — закрывает панель (с сохранением выбора)
       if (document.querySelector('#app-shell')?.dataset.voiceLayout === 'normal') {
-        $('#voice-panel')?.setAttribute('data-open', 'false');
+        bus.emit('voice:close-request');
       }
     }
     if ((event.ctrlKey || event.metaKey) && event.key === ',') {
@@ -159,6 +164,7 @@ async function init() {
   initVoice();
   initStage();
   setScreenController(initScreen());
+  initActivities();
   const openSettingsOnBoot = document.querySelector('#app-shell')?.dataset.openSettings === '1';
   await initSettings({ open: openSettingsOnBoot });
   bindGlobalUI();
@@ -184,6 +190,20 @@ async function init() {
 
   // Разрешение на уведомления спрашиваем один раз, мягко
   setTimeout(() => notifications.ensurePermission(), 4000);
+
+  // Десктопный мост (Tauri): трей, глобальный хоткей, нативные уведомления.
+  // В обычном браузере все вызовы — no-op, подписки не создаются.
+  initDesktop().then((info) => {
+    if (!info.active) return;
+    const bridge = attachVoiceBridge({
+      bus,
+      toggleMute,
+      setMuted,
+      inVoice: isInVoice,
+      toast,
+    });
+    exposeDebug(bridge);
+  });
 
   state.ready = true;
   document.body.dataset.ready = 'true';

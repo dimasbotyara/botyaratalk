@@ -49,7 +49,9 @@ def i18n():
 
 @api_bp.get("/config")
 def config():
-    """Публичная конфигурация для фронтенда (ICE-серверы, лимиты)."""
+    """Публичная конфигурация для фронтенда (ICE-серверы, лимиты, флаги)."""
+    from . import settings as server_settings
+
     return jsonify(
         ok=True,
         ice_servers=current_app.config["ICE_SERVERS"],
@@ -59,7 +61,93 @@ def config():
         default_lang=current_app.config["DEFAULT_LANG"],
         history_limit=current_app.config["HISTORY_LIMIT"],
         message_max_len=current_app.config["MESSAGE_MAX_LEN"],
+        # Флаги активностей: клиент прячет выключенные кнопки без запроса к админке
+        features=server_settings.public_flags(),
+        registration_enabled=bool(server_settings.get("registration.enabled", True)),
     )
+
+
+# ------------------------------------------------------------------ настройки
+@api_bp.get("/server-config")
+def server_config_get():
+    """Полный снимок серверных настроек. Только для администраторов.
+
+    Пустой список admins в настройках = любой залогиненный (доверенная LAN).
+    Клиент по 403 прячет вкладку «Сервер» в настройках.
+    """
+    from . import settings as server_settings
+
+    user = current_user()
+    if not user:
+        return _unauthorized()
+    if not server_settings.is_admin(user.username):
+        return jsonify(ok=False, error="forbidden"), 403
+
+    return jsonify(
+        ok=True,
+        settings=server_settings.load(),
+        defaults=server_settings.DEFAULTS,
+        can_edit=True,
+    )
+
+
+@api_bp.route("/server-config", methods=["PATCH", "POST"])
+def server_config_patch():
+    """Правка настроек. Валидация по схеме; применяется без рестарта."""
+    from . import settings as server_settings
+
+    user = current_user()
+    if not user:
+        return _unauthorized()
+    if not server_settings.is_admin(user.username):
+        return jsonify(ok=False, error="forbidden"), 403
+
+    patch = request.get_json(silent=True)
+    if not isinstance(patch, dict):
+        return jsonify(ok=False, error="bad_payload"), 400
+
+    try:
+        server_settings.save(patch)
+        server_settings.apply_to_app(current_app)
+    except server_settings.SettingsError as error:
+        return jsonify(ok=False, error="invalid_setting", detail=str(error)), 400
+
+    # Всем клиентам: спрятать/показать выключенные активности на лету
+    from app import socketio  # noqa: PLC0415 — лениво, чтобы не зациклить импорты
+
+    socketio.emit("server_config", {"ok": True, "features": server_settings.public_flags()})
+
+    return jsonify(ok=True, settings=server_settings.load())
+
+
+# ------------------------------------------------------------------ медиа
+@api_bp.get("/media/<name>")
+def media_file(name: str):
+    """Скачанное видео активности (YouTube Together).
+
+    Отдаём с conditional=True: Werkzeug сам обрабатывает Range-запросы,
+    без которых в <video> не работают перемотка и дозагрузка.
+    """
+    from pathlib import Path
+
+    from flask import send_file
+
+    from .activities import MEDIA_DIR
+
+    if not current_user():
+        return _unauthorized()
+
+    # Имя файла всегда генерируем сами (<uuid>.mp4), но на всякий случай
+    # обрезаем путь до имени — «..» в браузерной строке не должен пугать.
+    safe = Path(name).name
+    if not safe.endswith(".mp4"):
+        return jsonify(ok=False, error="not_found"), 404
+
+    path = MEDIA_DIR / safe
+    if not path.exists():
+        return jsonify(ok=False, error="not_found"), 404
+
+    return send_file(path, mimetype="video/mp4", conditional=True, max_age=3600)
 
 
 @api_bp.get("/rooms")

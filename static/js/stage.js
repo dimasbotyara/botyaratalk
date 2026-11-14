@@ -22,6 +22,7 @@ const state = {
   mode: 'normal',
   spotlight: null, // 'local' | userId | null
   picture: false,  // включён ли режим «картинка в картинке» на большой плитке
+  panelOpen: true, // панель видна (её можно закрыть и в звонке — как в Discord)
 };
 
 const els = {};
@@ -38,6 +39,24 @@ function applyMode(mode, { persist = true } = {}) {
 
   syncButtons();
   bus.emit('voice:layout-changed', { mode: next });
+}
+
+/**
+ * Показ/скрытие голосовой панели. Состояние живёт в localStorage: раньше
+ * панель нельзя было закрыть вовсе — атрибут data-open работал только на
+ * мобильных, а на десктопе кнопка «закрыть» ничего не делала.
+ */
+function setPanelOpen(open, { persist = true } = {}) {
+  state.panelOpen = Boolean(open);
+  const panel = els.panel;
+  if (panel) {
+    panel.dataset.open = String(state.panelOpen);
+    // data-closed нужно CSS на десктопе: панель по умолчанию открыта, и скрывать
+    // её надо только после явного закрытия пользователем, а не «по умолчанию»
+    panel.dataset.closed = String(!state.panelOpen);
+  }
+  if (persist) storage.set('voice.panelOpen', state.panelOpen);
+  bus.emit('voice:panel-visibility', { open: state.panelOpen });
 }
 
 function syncButtons() {
@@ -171,6 +190,14 @@ export function initStage() {
   const saved = storage.get('voice.layout', 'normal');
   applyMode(MODES.includes(saved) ? saved : 'normal', { persist: false });
 
+  // Видимость панели: на мобильных она оверлей и всегда стартует спрятанной,
+  // на десктопе — восстанавливаем последний выбор пользователя
+  if (window.matchMedia('(max-width: 900px)').matches) {
+    setPanelOpen(false, { persist: false });
+  } else {
+    setPanelOpen(storage.get('voice.panelOpen', true), { persist: false });
+  }
+
   bindButtons();
 
   bus.on('i18n:changed', syncButtons);
@@ -178,15 +205,15 @@ export function initStage() {
   // Просьбы из voice.js / других модулей
   bus.on('voice:open-request', () => {
     if (state.mode === 'normal') applyMode('pinned');
-    els.panel?.setAttribute('data-open', 'true');
+    setPanelOpen(true);
   });
 
   bus.on('voice:close-request', () => {
-    // Возврат к текстовому чату: из любого режима — в обычную панель
+    // Возврат к текстовому чату: из любого режима — в обычную панель.
+    // Панель закрывается и в звонке — вернуться можно плашкой в шапке чата
+    // или кликом по голосовому каналу в сайдбаре.
     applyMode('normal');
-    if (window.matchMedia('(max-width: 900px)').matches) {
-      els.panel?.setAttribute('data-open', 'false');
-    }
+    setPanelOpen(false);
   });
 
   bus.on('voice:left', () => {

@@ -44,6 +44,20 @@
       <div class="voice-grid" id="voice-grid" data-count="1" data-spotlight="0">
         <!-- Participant tiles are rendered by voice.js -->
       </div>
+
+      {# Активности (YouTube Together / доска) рисует activities.js #}
+      <div class="voice-activities" id="voice-activities" hidden>
+        <div class="voice-activities__header">
+          <svg class="icon" aria-hidden="true"><use href="#i-gamepad"></use></svg>
+          <span class="voice-activities__title" data-i18n="activity.title">Activities</span>
+          <button type="button" class="btn btn--ghost btn--sm voice-activities__exit" id="activity-exit"
+                  data-i18n-aria-label="activity.leave" data-i18n-title="activity.leave">
+            <svg class="icon" aria-hidden="true"><use href="#i-door"></use></svg>
+            <span data-i18n="activity.leave">Leave</span>
+          </button>
+        </div>
+        <div class="voice-activities__body" id="activity-root"></div>
+      </div>
     </div>
   </div>
 
@@ -57,7 +71,7 @@
 
     <button type="button" class="ctrl-btn" id="btn-deafen" aria-pressed="false"
             data-i18n-aria-label="voice.deafen" data-i18n-title="voice.deafen">
-      <svg class="icon" aria-hidden="true"><use href="#i-ear-off"></use></svg>
+      <svg class="icon" aria-hidden="true"><use href="#i-headphones"></use></svg>
     </button>
 
     <button type="button" class="ctrl-btn" id="btn-camera" aria-pressed="false"
