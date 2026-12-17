@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -257,11 +258,20 @@ class ActivityManager:
             update(status="error", error=code)
             emit_state()
 
-        fmt = (
-            f"bv*[height<={max_height}][vcodec^=avc1]+ba[ext=m4a]"
-            f"/b[height<={max_height}][vcodec^=avc1]"
-            f"/bv*[height<={max_height}]+ba/b[height<={max_height}]/b"
-        )
+        # Склейка отдельных потоков (bv*+ba) невозможна без ffmpeg — тогда
+        # берём готовый progressive-файл: для 720p h264 качество то же.
+        if shutil.which("ffmpeg"):
+            fmt = (
+                f"bv*[height<={max_height}][vcodec^=avc1]+ba[ext=m4a]"
+                f"/b[height<={max_height}][vcodec^=avc1]"
+                f"/bv*[height<={max_height}]+ba/b[height<={max_height}]/b"
+            )
+        else:
+            fmt = (
+                f"b[height<={max_height}][vcodec^=avc1]"
+                f"/b[height<={max_height}]"
+                f"/b"
+            )
         cmd = [
             "yt-dlp",
             "-f", fmt,
@@ -288,12 +298,18 @@ class ActivityManager:
 
         try:
             assert process.stdout is not None
+            last_emit = time.monotonic()
             for line in process.stdout:
                 match = _PROGRESS_RE.search(line)
                 if match:
                     update(progress=float(match.group(1)))
                     # Прогресс шлём не чаще пары раз в секунду — иначе флуд
-                    emit_state()
+                    # activity_state перерисовывает UI участникам десятки раз
+                    # в секунду (ввод ссылки и рисование на доске не переживают).
+                    now = time.monotonic()
+                    if now - last_emit >= 0.5:
+                        last_emit = now
+                        emit_state()
             code = process.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
             process.kill()
@@ -413,10 +429,16 @@ class ActivityManager:
             return normalized
 
     def board_undo(self, room: str, user_id: int, username: str) -> dict:
-        """Отменяет последнюю операцию пользователя."""
+        """Отменяет последнюю операцию пользователя.
+
+        Активность здесь только читается: вызов без открытой доски не должен
+        создавать фантомное лобби с новым «хостом».
+        """
         self._check_enabled("board")
         with self._lock:
-            activity = self._get_or_create(room, "board", user_id, username)
+            activity = self._rooms.get(room, {}).get("board")
+            if activity is None:
+                return {"activity_id": None, "op_id": None}
             assert activity.ops is not None
             for index in range(len(activity.ops) - 1, -1, -1):
                 if activity.ops[index].get("user_id") == user_id:

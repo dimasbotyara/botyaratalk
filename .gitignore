@@ -29,9 +29,8 @@ cert.pem
 key.pem
 
 # --- рабочая документация и черновики ---
-# README.md и LICENSE остаются в репозитории
-AUDIT.md
-DECISIONS.md
+# README.md, LICENSE, AUDIT.md и DECISIONS.md остаются в репозитории
+# (тест test_all_project_files_present требует их в рабочем дереве)
 *.check-*.png
 .mob-*.png
 

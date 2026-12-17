@@ -19,6 +19,11 @@ routes_bp = Blueprint("pages", __name__)
 
 
 def _is_onboarded() -> bool:
+    # Залогиненный пользователь онбординг уже проходил — cookie мог просто
+    # истечь/потеряться. Без этой проверки /app ↔ /onboarding уходят в бесконечный
+    # цикл редиректов (сначала редирект на онбординг, онбординг — назад в /app).
+    if current_user():
+        return True
     return request.cookies.get(current_app.config["ONBOARD_COOKIE"]) == "1"
 
 

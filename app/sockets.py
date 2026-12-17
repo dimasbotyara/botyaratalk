@@ -633,6 +633,9 @@ def register(socketio) -> None:
         op = data.get("op")
         if not isinstance(op, dict):
             return _err("bad_op")
+        denied = _require_voice(slug, user)
+        if denied:
+            return denied
 
         from . import settings as server_settings
 
@@ -660,6 +663,9 @@ def register(socketio) -> None:
             return _err("unauthorized")
         data = data or {}
         slug = str(data.get("room", ""))
+        denied = _require_voice(slug, user)
+        if denied:
+            return denied
 
         try:
             result = manager.board_undo(slug, user["id"], user["username"])
