@@ -162,6 +162,74 @@ def test_board_undo_removes_own_last_op(socket_authed):
     assert [op["op_id"] for op in manager.activity("channel-1", "board").ops] == [op1["op_id"]]
 
 
+def test_board_undo_without_lobby_creates_nothing(socket_authed):
+    """Undo по несуществующей доске не должен создавать фантомное лобби."""
+    sio, _ = socket_authed("undo1")
+    _voice_join(sio)
+    sio.get_received()
+    sio.emit("board_undo", {"room": "channel-1"})
+    assert manager.snapshot("channel-1") == {}
+
+
+def test_board_op_requires_voice(socket_authed):
+    """board_op без входа в голосовой канал отклоняется и ничего не пишет."""
+    sio, _ = socket_authed("novoice1")
+    sio.emit("board_op", {"room": "channel-1", "op": {"type": "stroke", "points": [1, 2]}})
+    assert manager.snapshot("channel-1") == {}
+
+
+def test_board_dot_stroke_accepted(socket_authed):
+    """Одна точка (клик кистью) — валидный штрих: клиент шлёт 2 координаты."""
+    sio, user = socket_authed("dot1")
+    _voice_join(sio)
+    sio.get_received()
+    manager.join("channel-1", "board", user["id"], "dot1")
+    op = manager.board_op(
+        "channel-1",
+        {"type": "stroke", "points": [10, 20], "color": "#ff0000", "size": 4},
+        user["id"], "dot1", max_text_len=300,
+    )
+    assert op["points"] == [10.0, 20.0]
+
+
+def test_download_progress_broadcast_is_throttled(monkeypatch, tmp_path):
+    """Прогресс скачивания шлётся не чаще пары раз в секунду (антифлуд)."""
+    from app import activities as activities_module
+
+    mgr = activities_module.ActivityManager()
+    events: list[str] = []
+    mgr.broadcast = lambda event, payload: events.append(event)
+
+    mgr.join("channel-thr", "youtube", 1, "thr")
+    activity = mgr.activity("channel-thr", "youtube")
+    activity.youtube = {"url": "https://youtu.be/abcdefghi", "status": "downloading"}
+    target = tmp_path / "thr.mp4"
+
+    class FakeProcess:
+        def __init__(self):
+            self.stdout = iter(f"[download]  {i}.0% of 10MB\n" for i in range(1, 101))
+
+        def wait(self, timeout=None):
+            target.write_bytes(b"\x00" * 16)
+            return 0
+
+        def kill(self):
+            pass
+
+    monkeypatch.setattr(activities_module.subprocess, "Popen", lambda *a, **k: FakeProcess())
+    monkeypatch.setattr(
+        activities_module.ActivityManager, "_probe_title",
+        staticmethod(lambda url: ("title", 12.0)),
+    )
+    monkeypatch.setattr(activities_module, "_probe_duration", lambda path: None)
+
+    mgr._download(activity, target, max_height=720, max_file_mb=100, timeout=60)
+
+    # старт + финал ready и лишь единичные прогресс-шлюзы между ними
+    assert activity.youtube["status"] == "ready"
+    assert events.count("activity_state") <= 4, events
+
+
 # -------------------------------------------------------------------- конфиги
 def test_server_config_requires_auth(client):
     assert client.get("/api/server-config").status_code == 401

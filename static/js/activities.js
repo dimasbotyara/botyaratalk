@@ -31,6 +31,10 @@ const state = {
 
 const els = {};
 
+// Черновик ссылки в форме хоста: переживает перерисовки activity_state,
+// иначе ввод стирается, когда кто-то заходит/выходит из лобби.
+let urlDraft = null;
+
 // ---------------------------------------------------------------- утилиты
 function currentRoom() {
   return getVoiceRoom();
@@ -101,7 +105,12 @@ function exposeDebugApi() {
 // ----------------------------------------------------------- socket events
 function handleActivityState(payload) {
   if (!payload?.room) return;
-  state.rooms.set(payload.room, payload.activities || {});
+  const activities = payload.activities || {};
+  // Часы сервера и клиента могут разойтись — метку времени плеера пересчитываем
+  // на свои часы в момент получения, иначе зритель «улетает» вперёд/назад.
+  const yt = activities.youtube;
+  if (yt && typeof yt.ts === 'number') yt.ts = Date.now() / 1000;
+  state.rooms.set(payload.room, activities);
   if (payload.room === currentRoom()) render();
 }
 
@@ -111,7 +120,8 @@ function handleYoutubePosition(payload) {
   const activity = activities.youtube;
   if (!activity || payload.activity_id !== activity.id) return;
   activity.position = payload.position;
-  activity.ts = payload.ts;
+  // Свои часы вместо серверных: отсчёт идёт от момента получения тика.
+  activity.ts = Date.now() / 1000;
   syncViewerVideo(activity, false);
 }
 
@@ -252,7 +262,24 @@ function renderYoutube(activity) {
   els.exit.hidden = false;
   const host = isMyActivity(activity);
 
-  const context = state.yt && state.yt.activityId === activity.id ? state.yt : {};
+  // Уже смонтированный плеер не пересоздаём на каждое activity_state:
+  // иначе каждое нажатие play/pause/seek (и каждый вход участника) перезагружает
+  // <video> с сети, а старый таймер синхронизации никуда не девается.
+  const mounted = state.yt && state.yt.activityId === activity.id && state.yt.video;
+  if (mounted && state.yt.host === host && activity.status === 'ready' && activity.media_url) {
+    if (!host) syncViewerVideo(activity, false);
+    return;
+  }
+
+  // Пересоздание плеера: гасим прошлый таймер и само видео — отсоединённый
+  // <video> продолжает звучать, а интервал накапливаются.
+  if (state.timer) {
+    clearInterval(state.timer);
+    state.timer = 0;
+  }
+  if (state.yt?.video) {
+    try { state.yt.video.pause(); } catch { /* элемент уже отсоединён */ }
+  }
   state.yt = { activityId: activity.id, host, video: null };
   els.root.innerHTML = '';
 
@@ -273,7 +300,7 @@ function renderYoutube(activity) {
   els.root.append(wrap);
 
   if (activity.status === 'ready' && activity.media_url) {
-    mountPlayer(context, shell, controls, activity);
+    mountPlayer(shell, controls, activity);
   } else if (activity.status === 'downloading') {
     paintStatus(statusLine, shell, {
       icon: 'download',
@@ -336,7 +363,11 @@ function buildUrlForm(activity) {
     placeholder: t('activity.yt_url_placeholder'),
     'aria-label': t('activity.yt_url_label'),
   });
-  if (activity.url && activity.status !== 'ready') input.value = activity.url;
+  // Черновик важнее снимка: пока пользователь правит ссылку, перерисовки
+  // activity_state (вход участника, прогресс) не должны стирать ввод.
+  const saved = urlDraft ?? ((activity.url && activity.status !== 'ready') ? activity.url : '');
+  input.value = saved;
+  input.addEventListener('input', () => { urlDraft = input.value; });
   const submit = el('button', { type: 'submit', class: 'btn btn--primary btn--sm' }, t('activity.yt_add'));
   form.append(input, submit);
   form.addEventListener('submit', async (event) => {
@@ -348,13 +379,15 @@ function buildUrlForm(activity) {
     submit.disabled = false;
     if (!response?.ok) {
       toast(t(`activity.err_${response?.error || 'bad_url'}`), { variant: 'danger' });
+    } else {
+      urlDraft = null;
     }
   });
   return form;
 }
 
 /** Плеер: <video> + панель. Управление — у хоста, у остальных синхронизация. */
-function mountPlayer(context, shell, controls, activity) {
+function mountPlayer(shell, controls, activity) {
   const video = el('video', {
     class: 'activity-youtube__video',
     src: activity.media_url,
@@ -450,12 +483,21 @@ function mountPlayer(context, shell, controls, activity) {
     paintTime();
     if (!seeking) seek.value = String(Math.floor(video.currentTime));
   });
-  video.addEventListener('loadedmetadata', paintTime);
+  video.addEventListener('loadedmetadata', () => {
+    paintTime();
+    // Длительность из метаданных надёжнее снимка (ffprobe на сервере может
+    // отсутствовать) — иначе ползунок перемотки остаётся с max=1 секунда.
+    const total = Number(video.duration);
+    if (Number.isFinite(total) && total > 0) {
+      seek.max = String(Math.max(1, Math.round(total)));
+    }
+  });
   video.addEventListener('play', paintPlaying);
   video.addEventListener('pause', paintPlaying);
 
   // Хост раз в 2 секунды сообщает позицию — остальные дотягиваются
   if (host) {
+    if (state.timer) clearInterval(state.timer);
     state.timer = setInterval(() => {
       if (!video.paused && isInVoice()) {
         emit('youtube_tick', { room: currentRoom(), position: video.currentTime });
@@ -590,10 +632,25 @@ function renderBoard(activity) {
   undoBtn.append(icon('undo'));
   undoBtn.addEventListener('click', async () => {
     const response = await request('board_undo', { room: currentRoom() });
-    if (response?.ok && response.op_id) {
-      context.ops = context.ops.filter((op) => op.op_id !== response.op_id);
-      redrawBoard(context);
+    if (!response?.ok) {
+      if (response?.error && response.error !== 'not_connected' && response.error !== 'timeout') {
+        toast(t(`activity.err_${response.error}`), { variant: 'danger' });
+      }
+      return;
     }
+    if (!response.op_id) return; // отменять нечего
+    const before = context.ops.length;
+    context.ops = context.ops.filter((op) => op.op_id !== response.op_id);
+    if (context.ops.length === before) {
+      // Операция ушла под временным id (ack не успел) — откатываем свою последнюю.
+      for (let i = context.ops.length - 1; i >= 0; i -= 1) {
+        if (Number(context.ops[i].user_id) === Number(CONFIG.userId)) {
+          context.ops.splice(i, 1);
+          break;
+        }
+      }
+    }
+    redrawBoard(context);
   });
   actions.append(undoBtn);
 
@@ -681,6 +738,17 @@ function drawOp(ctx, op) {
     ctx.lineWidth = op.size;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
+    // «Нулевой» штрих (клик или совпадающие точки): moveTo+stroke без
+    // сегмента в Chrome не даёт ни пикселя — рисуем кружок через arc.
+    const isDot = points.length === 2
+      || (points.length === 4 && points[0] === points[2] && points[1] === points[3]);
+    if (isDot) {
+      ctx.beginPath();
+      ctx.arc(points[0], points[1], Math.max(0.5, op.size / 2), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      return;
+    }
     ctx.beginPath();
     ctx.moveTo(points[0], points[1]);
     for (let i = 2; i < points.length; i += 2) {
@@ -699,13 +767,28 @@ function boardPoint(context, event, box) {
   return [Math.max(0, Math.min(BOARD_W, x)), Math.max(0, Math.min(BOARD_H, y))];
 }
 
-function sendBoardOp(op) {
+async function sendBoardOp(op) {
   const context = state.board;
   if (!context) return;
-  emit('board_op', { room: currentRoom(), op });
-  // Локально рисуем сразу; op_id присвоит сервер, снимок догонит при расхождении
+  // Локально рисуем сразу; настоящий op_id придёт в ack — подменяем им
+  // временный, иначе отмена своих штрихов (board_undo) никогда не совпадёт.
+  const localId = `local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   drawOp(context.ctx, op);
-  context.ops.push({ ...op, op_id: `local-${Date.now()}` });
+  context.ops.push({ ...op, op_id: localId });
+
+  const response = await request('board_op', { room: currentRoom(), op });
+  if (!response?.ok) {
+    // Сервер отклонил операцию — убираем локальную копию, чтобы она не
+    // «пропала» только у остальных (и не выстрелила при следующем undo).
+    context.ops = context.ops.filter((item) => item.op_id !== localId);
+    if (state.board === context) redrawBoard(context);
+    if (response?.error && response.error !== 'not_connected' && response.error !== 'timeout') {
+      toast(t(`activity.err_${response.error}`), { variant: 'danger' });
+    }
+    return;
+  }
+  const mine = context.ops.find((item) => item.op_id === localId);
+  if (mine && response.op_id) mine.op_id = response.op_id;
 }
 
 function bindBoardPointer(context, box) {
@@ -762,7 +845,9 @@ function bindBoardPointer(context, box) {
     if (!context.drawing) return;
     const op = context.drawing;
     context.drawing = null;
-    if (op.points.length >= 4) sendBoardOp(op);
+    // Достаточно одной точки (клик): такой штрих сервер тоже принимает,
+    // и без него «тычок» кистью вообще не оставляет следа.
+    if (op.points.length >= 2) sendBoardOp(op);
   };
   canvas.addEventListener('pointerup', finishStroke);
   canvas.addEventListener('pointercancel', finishStroke);
@@ -788,7 +873,12 @@ function openTextInput(context, box, event) {
   box.append(editor);
   editor.focus();
 
+  // Один вход: Enter/клик мимо отправляют, Escape отменяет. Флаг защищает
+  // от двойного срабатывания (remove() вызывает blur → commit второй раз).
+  let settled = false;
   const commit = () => {
+    if (settled) return;
+    settled = true;
     const text = editor.value.trim();
     editor.remove();
     if (!text) return;
@@ -806,6 +896,7 @@ function openTextInput(context, box, event) {
       keyEvent.preventDefault();
       commit();
     } else if (keyEvent.key === 'Escape') {
+      settled = true; // отмена: blur после remove() не должен отправлять текст
       editor.remove();
     }
   });

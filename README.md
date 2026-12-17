@@ -498,7 +498,9 @@ Two activities are available from the voice panel (join a voice channel first):
   automatically `ttl_hours` (default **3 hours**) after viewing stops — whether
   finished or not. `yt-dlp` is an optional external binary
   (`pip install yt-dlp` or your distro's package); without it the activity
-  reports a clear error instead of breaking.
+  reports a clear error instead of breaking. `ffmpeg` is optional too — with it
+  yt-dlp may merge separate streams, without it the server requests
+  progressive single-file formats (same 720p h264 target).
 * **Whiteboard** — a shared canvas: brush and eraser, text tool, color palette +
   custom color, stroke width, undo of your own last stroke; the host can clear
   the board. Strokes are relayed through Socket.IO and replays to late joiners.

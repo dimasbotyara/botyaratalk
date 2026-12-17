@@ -331,5 +331,7 @@
   "activity.err_download_failed": "Download failed — check the link",
   "activity.err_timeout": "Download timed out",
   "activity.err_expired": "The video has been deleted",
+  "activity.err_not_in_voice": "Join the voice channel first",
+  "activity.err_not_connected": "Not connected to the server",
   "activity.err_failed": "Activity error"
 }

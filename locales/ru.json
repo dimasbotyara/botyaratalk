@@ -331,5 +331,7 @@
   "activity.err_download_failed": "Не удалось скачать — проверьте ссылку",
   "activity.err_timeout": "Время скачивания истекло",
   "activity.err_expired": "Видео уже удалено",
+  "activity.err_not_in_voice": "Сначала войдите в голосовой канал",
+  "activity.err_not_connected": "Нет соединения с сервером",
   "activity.err_failed": "Ошибка активности"
 }
